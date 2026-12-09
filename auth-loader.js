@@ -1,7 +1,9 @@
 // BEGIN latest generation reader
+class PublicationUnavailableError extends Error {}
+
 // Pure reader used verbatim by the real auth-loader candidate.
 function createLatestGenerationReader({ readFile, crypto, onBlocked = () => {} }) {
-  const fail = (message) => { onBlocked(message); throw new Error(message); };
+  const fail = (message) => { onBlocked(message); throw new PublicationUnavailableError(message); };
   const policy = (index) => {
     const p = index?.latestPublication;
     if (!p) return null; // Existing content-versioned, immutable publication only.
@@ -50,10 +52,10 @@ function createLatestGenerationReader({ readFile, crypto, onBlocked = () => {} }
 const GOOGLE_CLIENT_ID = '409330651463-giie223egsskdq10etn642gjtron1hq5.apps.googleusercontent.com';
 const ALLOWED_DOMAIN = 'ekmtc.com';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
-const AUTH_TOKEN_KEY = 'gtoken';
-const AUTH_USER_KEY = 'guser';
-const RETURN_PATH_KEY = 'obtReturnPath';
-const AUTH_REDIRECT_PATH = '/kmtc-3w-dashboard-web/';
+const AUTH_TOKEN_KEY = 'kmtcIntegratedAuthToken';
+const AUTH_USER_KEY = 'kmtcIntegratedAuthUser';
+const AUTH_REQUEST_KEY = 'kmtcIntegratedAuthRequest';
+const AUTH_RECOVERY_KEY = 'kmtcIntegratedAuthRecovery';
 const PROTECTED_INDEX_FILE = 'protected-assets.json';
 const LANGUAGE_KEY = 'lang';
 const DRIVE_FETCH_MAX_ATTEMPTS = 3;
@@ -67,10 +69,14 @@ const LOGIN_COPY = Object.freeze({
     description: 'KMTC 회사 Google 계정(@{domain})으로<br />로그인한 사용자만 확인할 수 있습니다.',
     checking: '로그인 상태를 확인하고 있습니다.',
     signIn: 'Google 계정으로 로그인',
+    retry: '새로고침',
+    publicationHeading: '대시보드 데이터를 불러올 수 없습니다',
+    publicationDescription: '게시 버전을 확인하지 못했습니다. 잠시 후 새로고침해 주세요.',
     footnote: '업무용 데이터는 인증 후 회사 공유 Drive에서 안전하게 불러옵니다.',
     languageControl: '로그인 화면 언어',
     companyOnlyError: '@{domain} 회사 계정만 접근할 수 있습니다.',
     sessionExpiredError: '로그인 세션이 만료되었습니다. 다시 로그인해 주세요.',
+    callbackError: 'Google 로그인을 완료하지 못했습니다. 다시 로그인해 주세요.',
     protectedIndexError: '보호 자산 목록을 불러오지 못했습니다 ({status}).',
     protectedIndexFormatError: '보호 자산 목록 형식이 올바르지 않습니다.',
     noSessionError: 'Google 로그인 세션이 없습니다.',
@@ -84,10 +90,14 @@ const LOGIN_COPY = Object.freeze({
     description: 'Sign in with your KMTC Google account (@{domain})<br />to view this dashboard.',
     checking: 'Checking your sign-in status.',
     signIn: 'Sign in with Google',
+    retry: 'Reload',
+    publicationHeading: 'Dashboard data is temporarily unavailable',
+    publicationDescription: 'The published version could not be verified. Please reload in a moment.',
     footnote: 'Business data is securely loaded from the company shared Drive after authentication.',
     languageControl: 'Login language',
     companyOnlyError: 'Access is restricted to @{domain} company accounts.',
     sessionExpiredError: 'Your sign-in session has expired. Please sign in again.',
+    callbackError: 'Google sign-in could not be completed. Please sign in again.',
     protectedIndexError: 'Unable to load the protected asset index ({status}).',
     protectedIndexFormatError: 'The protected asset index format is invalid.',
     noSessionError: 'No Google sign-in session is available.',
@@ -144,10 +154,10 @@ function googleIcon() {
     </svg>`;
 }
 
-function renderGate({ checking = false, error = '' } = {}) {
+function renderGate({ checking = false, error = '', publicationPaused = false } = {}) {
   const language = preferredLanguage();
   savePreferredLanguage(language);
-  document.title = loginCopy('pageTitle');
+  document.title = publicationPaused ? 'KMTC Integrated Dashboard' : loginCopy('pageTitle');
   root.innerHTML = `
     <main class="authGateShell">
       <section class="authGateCard" aria-labelledby="authGateTitle">
@@ -160,23 +170,26 @@ function renderGate({ checking = false, error = '' } = {}) {
           <h1>${loginCopy('dashboardTitle')}</h1>
         </header>
         <div class="authGateBody">
-          <h2 id="authGateTitle">${loginCopy('heading')}</h2>
-          <p>${loginCopy('description', { domain: ALLOWED_DOMAIN })}</p>
+          <h2 id="authGateTitle">${loginCopy(publicationPaused ? 'publicationHeading' : 'heading')}</h2>
+          <p>${loginCopy(publicationPaused ? 'publicationDescription' : 'description', { domain: ALLOWED_DOMAIN })}</p>
           ${checking
             ? `<div class="authGateStatus" role="status"><span class="authGateSpinner"></span>${loginCopy('checking')}</div>`
-            : `<button class="authGateButton" id="companyLoginButton" type="button">${googleIcon()}<span>${loginCopy('signIn')}</span></button>`}
+            : publicationPaused
+              ? `<button class="authGateButton" id="publicationRetryButton" type="button">${loginCopy('retry')}</button>`
+              : `<button class="authGateButton" id="companyLoginButton" type="button">${googleIcon()}<span>${loginCopy('signIn')}</span></button>`}
           ${error ? `<p class="authGateError" role="alert">${escapeHtml(error)}</p>` : ''}
           <p class="authGateFootnote">${loginCopy('footnote')}</p>
         </div>
       </section>
     </main>`;
   document.getElementById('companyLoginButton')?.addEventListener('click', startCompanyLogin);
+  document.getElementById('publicationRetryButton')?.addEventListener('click', () => location.reload());
   document.querySelectorAll('[data-auth-language]').forEach((button) => {
     button.addEventListener('click', () => {
       const nextLanguage = button.dataset.authLanguage === 'en' ? 'en' : 'ko';
       if (nextLanguage === language) return;
       savePreferredLanguage(nextLanguage);
-      renderGate({ checking, error });
+      renderGate({ checking, error, publicationPaused });
     });
   });
 }
@@ -228,13 +241,16 @@ function isAllowedUser(user) {
   return email.endsWith(`@${ALLOWED_DOMAIN}`) && email.split('@').length === 2;
 }
 
-function startCompanyLogin() {
+function startCompanyLogin({ automatic = false } = {}) {
+  if (!automatic) sessionStorage.removeItem(AUTH_RECOVERY_KEY);
   const previousUser = readStoredUser();
-  sessionStorage.setItem(RETURN_PATH_KEY, `${location.pathname}${location.search}`);
+  const state = crypto.randomUUID();
+  sessionStorage.setItem(AUTH_REQUEST_KEY, JSON.stringify({ state, search: location.search }));
   const params = new URLSearchParams({
     client_id: GOOGLE_CLIENT_ID,
-    redirect_uri: `${location.origin}${AUTH_REDIRECT_PATH}`,
+    redirect_uri: baseUrl.href,
     response_type: 'token',
+    state,
     scope: `email profile openid ${DRIVE_SCOPE}`,
     include_granted_scopes: 'true',
     hd: ALLOWED_DOMAIN
@@ -243,8 +259,52 @@ function startCompanyLogin() {
   location.assign(`https://accounts.google.com/o/oauth2/v2/auth?${params}`);
 }
 
+function readLoginCallback() {
+  const params = new URLSearchParams(location.hash.slice(1));
+  if (!params.has('access_token') && !params.has('error')) return '';
+
+  history.replaceState(null, '', baseUrl.pathname + location.search);
+  const savedRequest = sessionStorage.getItem(AUTH_REQUEST_KEY);
+  sessionStorage.removeItem(AUTH_REQUEST_KEY);
+  const request = JSON.parse(savedRequest);
+  if (!request?.state || request.state !== params.get('state')) {
+    throw new Error(loginCopy('callbackError'));
+  }
+
+  const returnUrl = new URL(baseUrl);
+  returnUrl.search = request.search;
+  history.replaceState(null, '', returnUrl);
+  const token = params.get('access_token');
+  if (params.has('error') || !token) throw new Error(loginCopy('callbackError'));
+  return token;
+}
+
+// One automatic round trip until the protected application is verified loaded.
+// Chrome sync is not controlled here: Google handles saved login and any MFA.
+function recoverExpiredSession() {
+  const previousUser = readStoredUser();
+  clearSession({ keepUser: true });
+  if (isLocalPreview || !isAllowedUser(previousUser)
+      || sessionStorage.getItem(AUTH_RECOVERY_KEY)) return false;
+  sessionStorage.setItem(AUTH_RECOVERY_KEY, JSON.stringify({
+    email: previousUser.email.trim().toLowerCase()
+  }));
+  startCompanyLogin({ automatic: true });
+  return true;
+}
+
+function assertRecoveryAccount(user) {
+  const saved = sessionStorage.getItem(AUTH_RECOVERY_KEY);
+  if (!saved) return;
+  let expected;
+  try { expected = JSON.parse(saved).email; } catch (_) { /* fail closed */ }
+  if (!expected || user.email.trim().toLowerCase() !== expected) {
+    throw new Error(loginCopy('sessionExpiredError'));
+  }
+}
+
 async function verifySession(token, storedUser) {
-  if (!token || !storedUser) return null;
+  if (!token) return null;
   if (isLocalPreview) {
     return isAllowedUser(storedUser) ? storedUser : null;
   }
@@ -252,7 +312,8 @@ async function verifySession(token, storedUser) {
     cache: 'no-store',
     headers: { Authorization: `Bearer ${token}` }
   });
-  if (!response.ok) return null;
+  if (response.status === 401) return null;
+  if (!response.ok) throw new Error(loginCopy('accessError'));
   const info = await response.json();
   const verified = info.verified_email === true || info.email_verified === true;
   if (!verified || !isAllowedUser(info)) {
@@ -294,6 +355,9 @@ function assetKeyForUrl(value) {
 }
 
 async function fetchDriveFile(fileId, options = {}) {
+  if (!['GET', 'HEAD'].includes(String(options.method || 'GET').toUpperCase())) {
+    throw new Error('Protected Drive reader does not replay writes');
+  }
   const token = storageValue(AUTH_TOKEN_KEY);
   if (!token) {
     clearSession({ keepUser: true });
@@ -317,8 +381,7 @@ async function fetchDriveFile(fileId, options = {}) {
       continue;
     }
     if (response.status === 401) {
-      clearSession({ keepUser: true });
-      location.reload();
+      if (!recoverExpiredSession()) renderGate({ error: loginCopy('sessionExpiredError') });
       return response;
     }
     if (response.status !== 429 && response.status < 500) return response;
@@ -371,7 +434,8 @@ async function loadApplication(index, user) {
     },
     logout() {
       clearSession();
-      sessionStorage.removeItem(RETURN_PATH_KEY);
+      sessionStorage.removeItem(AUTH_REQUEST_KEY);
+      sessionStorage.removeItem(AUTH_RECOVERY_KEY);
       location.reload();
     }
   });
@@ -395,29 +459,49 @@ async function loadApplication(index, user) {
 }
 
 async function bootstrap() {
-  const token = storageValue(AUTH_TOKEN_KEY);
+  let callbackToken;
+  try {
+    callbackToken = readLoginCallback();
+  } catch (_) {
+    renderGate({ error: loginCopy('callbackError') });
+    return;
+  }
+  const token = callbackToken || storageValue(AUTH_TOKEN_KEY);
   const storedUser = readStoredUser();
-  if (!token || !storedUser) {
+  if (!token) {
     renderGate();
     return;
   }
 
   renderGate({ checking: true });
+  let verified = false;
   try {
-    const [user, index] = await Promise.all([
+    const [session, publication] = await Promise.allSettled([
       verifySession(token, storedUser),
       loadProtectedIndex()
     ]);
+    if (session.status === 'rejected') throw session.reason;
+    const user = session.value;
     if (!user) {
+      if (!callbackToken && recoverExpiredSession()) return;
       clearSession({ keepUser: true });
       renderGate({ error: loginCopy('sessionExpiredError') });
       return;
     }
+    assertRecoveryAccount(user);
     saveSession(token, user);
-    await loadApplication(index, user);
+    verified = true;
+    if (publication.status === 'rejected') throw publication.reason;
+    await loadApplication(publication.value, user);
+    sessionStorage.removeItem(AUTH_RECOVERY_KEY);
   } catch (error) {
-    clearSession({ keepUser: true });
-    renderGate({ error: error?.message || loginCopy('accessError') });
+    if (!verified) clearSession({ keepUser: true });
+    if (verified && error instanceof PublicationUnavailableError && storageValue(AUTH_TOKEN_KEY)) {
+      document.getElementById('kmtc-publication-pause')?.remove();
+      renderGate({ publicationPaused: true });
+    } else {
+      renderGate({ error: error?.message || loginCopy('accessError') });
+    }
   }
 }
 
